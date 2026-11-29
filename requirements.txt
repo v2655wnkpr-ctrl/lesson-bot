@@ -1,7 +1,5 @@
 aiogram
-sqlalchemy
-asyncpg
+sqlalchemy[asyncio]>=2.0.41
+asyncpg>=0.29.0
 python-dotenv
 apscheduler
-aiohttp
-greenlet
