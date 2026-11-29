@@ -20,7 +20,7 @@ from keyboards import *
 
 load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-TEACHER_ID = 932503024
+TEACHER_ID = 932503024 # ID ИТАЛЬЯНСКОГО БОТА
 if not BOT_TOKEN: raise ValueError("Не найден BOT_TOKEN")
 logging.basicConfig(level=logging.INFO)
 
@@ -43,8 +43,6 @@ class RescheduleFlow(StatesGroup):
     dt = State()
 class PaymentProof(StatesGroup):
     waiting_photo = State()
-class TransferFlow(StatesGroup):
-    reason = State()
 class SetCustomName(StatesGroup):
     waiting_name = State()
 class GameFlow(StatesGroup):
@@ -221,6 +219,8 @@ async def cb_slot_del(callback: CallbackQuery):
         if slot and not slot.is_booked: await session.delete(slot); await session.commit(); await callback.message.answer("✅ Слот закрыт.")
     await cb_slot_list(callback)
 
+# ---------- ЗАПИСЬ НА СЛОТЫ (УЧЕНИК) ----------
+
 @dp.callback_query(lambda c: c.data == "stu_book:calendar")
 async def cb_stu_book_calendar(callback: CallbackQuery):
     await callback.answer()
@@ -316,6 +316,8 @@ async def cb_stu_book_decline(callback: CallbackQuery):
     await callback.message.edit_text("❌ Вы отклонили запись. Слот снова свободен.")
     await bot.send_message(int(student_tg_id), "❌ Преподаватель отклонил запись на это время. Пожалуйста, выберите другое.")
 
+# ---------- СПИСОК ЗАНЯТИЙ УЧЕНИКА ----------
+
 @dp.callback_query(lambda c: c.data == "menu:lessons")
 async def cb_lessons(callback: CallbackQuery):
     await callback.answer()
@@ -324,8 +326,11 @@ async def cb_lessons(callback: CallbackQuery):
         if not student: return
         lessons = (await session.execute(select(Lesson).where(Lesson.student_id == student.id).order_by(Lesson.datetime_start))).scalars().all()
     if not lessons: 
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ Записаться на занятие", callback_data="stu_book:calendar")], [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]])
-        return await callback.message.edit_text("📅 У тебя пока нет занятий.", reply_markup=kb)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="➕ Записаться на занятие", callback_data="stu_book:calendar")],
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]
+        ])
+        return await callback.message.edit_text("📅 Нет занятий.", reply_markup=kb)
     now = now_msk()
     lines = ["📅 Твои занятия:\n"]
     for les in lessons:
@@ -455,6 +460,7 @@ async def cb_actcal_time(callback: CallbackQuery, state: FSMContext):
     await state.set_state(AddLesson.title)
     await callback.message.edit_text("Введи название занятия (или «-» для «Итальянский язык»):")
 
+# ВОТ ТУТ ДОБАВЛЕНО УДАЛЕНИЕ СЛОТА ПРИ СОЗДАНИИ
 @dp.message(AddLesson.title)
 async def add_title(message: types.Message, state: FSMContext):
     data = await state.get_data()
@@ -462,14 +468,25 @@ async def add_title(message: types.Message, state: FSMContext):
         await state.clear()
         return await message.answer("Сессия сброшена. /start", reply_markup=main_menu_teacher())
     title = message.text.strip() if message.text.strip() != "-" else "Итальянский"
+    
     async with async_session() as session:
+        # 1. Добавляем занятие
         session.add(Lesson(student_id=data["sid"], datetime_start=data["dt"], title=title))
+        
+        # 2. ИЩЕМ И УДАЛЯЕМ СЛОТ НА ЭТО ЖЕ ВРЕМЯ
+        q_slot = select(LessonSlot).where(LessonSlot.datetime_start == data["dt"])
+        matching_slots = (await session.execute(q_slot)).scalars().all()
+        for slot in matching_slots:
+            await session.delete(slot)
+            
         await session.commit()
-        try: 
-            await bot.send_message(TEACHER_ID, f"🆕 Добавлено занятие!\nУченик: {data['sname']}\nДата: {data['dt'].strftime('%d.%m.%Y %H:%M')}")
-        except Exception: 
-            pass
-        await message.answer(f"✅ Добавлено!\n{data['sname']}\n{data['dt'].strftime('%d.%m.%Y %H:%M')}", reply_markup=main_menu_teacher())
+        
+    try: 
+        await bot.send_message(TEACHER_ID, f"🆕 Добавлено занятие!\nУченик: {data['sname']}\nДата: {data['dt'].strftime('%d.%m.%Y %H:%M')}")
+    except Exception: 
+        pass
+        
+    await message.answer(f"✅ Добавлено!\n{data['sname']}\n{data['dt'].strftime('%d.%m.%Y %H:%M')}", reply_markup=main_menu_teacher())
     await state.clear()
 
 # ---------- СПИСКИ / СТАТИСТИКА / ПОИСК ----------
@@ -505,7 +522,7 @@ async def cb_students(callback: CallbackQuery):
     await callback.answer()
     if not is_teacher(callback.from_user.id): return
     async with async_session() as session: students = (await session.execute(select(Student).where(Student.tg_id != TEACHER_ID))).scalars().all()
-    if not students: return await callback.message.edit_text("Нет учеников.", reply_markup=back_to_main())
+    if not students: return await callback.message.edit_text("Нет.", reply_markup=back_to_main())
     await callback.message.edit_text("👥 Ученики:\n" + "\n".join([f"{i}. {s.custom_name or s.full_name} @{s.username or '—'}" for i, s in enumerate(students, 1)]), reply_markup=back_to_main())
 
 @dp.callback_query(lambda c: c.data == "menu:find")
@@ -550,7 +567,7 @@ async def cb_card_pay(callback: CallbackQuery):
     except Exception as e: return await callback.message.answer(f"Ошибка: {e}")
     await callback.message.edit_text("✅ Отправлено.", reply_markup=back_to_main())
 
-# ---------- ИМЯ УЧЕНИКА (custom_name) ----------
+# ---------- ИМЯ УЧЕНИКА ----------
 
 @dp.callback_query(lambda c: c.data.startswith("stdel:ask:"))
 async def cb_stdel_ask(callback: CallbackQuery):
@@ -564,7 +581,7 @@ async def cb_setname_ask(callback: CallbackQuery, state: FSMContext):
     if not is_teacher(callback.from_user.id): return
     sid = int(callback.data.split(":")[2])
     await state.update_data(sid=sid)
-    await callback.message.edit_text("Напиши имя, которое буду показывать вместо телеграм-ника:\n(например: «Мария Рим»)")
+    await callback.message.edit_text("Напиши имя, которое я буду показывать тебе вместо телеграм-ника:\n(например: «Мария Рим»)")
     await state.set_state(SetCustomName.waiting_name)
 
 @dp.message(SetCustomName.waiting_name)
@@ -618,7 +635,7 @@ async def cb_del_confirm(callback: CallbackQuery):
         if lesson: await session.delete(lesson); await session.commit()
     await callback.message.edit_text("✅ Удалено.", reply_markup=back_to_main())
 
-# ---------- ПЕРЕНОСЫ ----------
+# ---------- ПЕРЕНОСЫ (ПРЕПОД И УЧЕНИК) ----------
 
 @dp.callback_query(lambda c: c.data == "menu:reschedule")
 async def cb_reschedule(callback: CallbackQuery):
@@ -635,56 +652,98 @@ async def cb_resch_choose(callback: CallbackQuery, state: FSMContext):
     await state.update_data(lid=int(callback.data.split(":")[1]))
     await callback.message.edit_text("Введи новую дату:\nДД.ММ.ГГГГ ЧЧ:ММ"); await state.set_state(RescheduleFlow.dt)
 
+# ВОТ ТУТ ДОБАВЛЕНО УДАЛЕНИЕ СЛОТА ПРИ ПЕРЕНОСЕ ПРЕПОДОМ
 @dp.message(RescheduleFlow.dt)
 async def resch_apply(message: types.Message, state: FSMContext):
     if not is_teacher(message.from_user.id): return
     try: new_dt = datetime.strptime(message.text.strip(), "%d.%m.%Y %H:%M")
     except ValueError: return await message.answer("Формат: 15.10.2026 18:30")
+    
     async with async_session() as session:
         lesson = await session.get(Lesson, (await state.get_data()).get("lid"))
         if lesson:
-            lesson.datetime_start = new_dt; lesson.is_done = False; await session.commit()
+            lesson.datetime_start = new_dt
+            lesson.is_done = False
+            
+            # ИЩЕМ И УДАЛЯЕМ СЛОТ, НА КОТОРЫЙ ПЕРЕНОСИМ
+            q_slot = select(LessonSlot).where(LessonSlot.datetime_start == new_dt)
+            matching_slots = (await session.execute(q_slot)).scalars().all()
+            for slot in matching_slots:
+                await session.delete(slot)
+                
+            await session.commit()
+            
             student = await session.get(Student, lesson.student_id)
             if student:
                 try: await bot.send_message(student.tg_id, f"🔄 Занятие перенесено!\nНовое время: {new_dt.strftime('%d.%m %H:%M')}")
                 except Exception: pass
-    await message.answer("✅ Перенесено!", reply_markup=main_menu_teacher()); await state.clear()
+                
+    await message.answer("✅ Перенесено!", reply_markup=main_menu_teacher())
+    await state.clear()
 
 @dp.callback_query(lambda c: c.data == "transfer:click")
-async def cb_transfer_click(callback: CallbackQuery, state: FSMContext):
+async def cb_transfer_click(callback: CallbackQuery):
     await callback.answer()
-    await callback.message.edit_text(text_transfer_ask(), reply_markup=transfer_cancel_keyboard()); await state.set_state(TransferFlow.reason)
-
-@dp.callback_query(lambda c: c.data == "transfer:cancel")
-async def cb_transfer_cancel(callback: CallbackQuery, state: FSMContext):
-    await callback.answer(); await callback.message.edit_text(text_transfer_cancel(), reply_markup=back_to_main()); await state.clear()
-
-@dp.message(TransferFlow.reason)
-async def transfer_reason(message: types.Message, state: FSMContext):
-    try: await bot.send_message(TEACHER_ID, f"🔄 Запрос на перенос\nУченик: {message.from_user.full_name}\nПричина: {message.text.strip()}")
-    except Exception: pass
-    await message.answer(text_transfer_sent(), reply_markup=back_to_main()); await state.clear()
+    await cb_transfer_ask_slot(callback)
 
 @dp.callback_query(lambda c: c.data == "transfer:ask_slot")
 async def cb_transfer_ask_slot(callback: CallbackQuery):
-    await callback.answer()
     async with async_session() as session:
         st = (await session.execute(select(Student).where(Student.tg_id == callback.from_user.id))).scalar_one_or_none()
-        slots = (await session.execute(select(LessonSlot).where(LessonSlot.is_booked == False).order_by(LessonSlot.datetime_start))).scalars().all()
+        slots = (await session.execute(select(LessonSlot).where(LessonSlot.is_booked == False))).scalars().all()
         
-    if not slots: return await callback.message.edit_text("Свободных слотов нет. Напиши преподавателю.", reply_markup=back_to_main())
-    
+    if not slots: 
+        return await callback.message.edit_text("Свободных слотов нет. Напиши преподавателю.", reply_markup=back_to_main())
+        
+    offset = getattr(st, 'timezone_offset', 0) or 0
+    now = now_msk() + timedelta(hours=offset)
+    free_days = set()
+    for s in slots:
+        local_dt = s.datetime_start + timedelta(hours=offset)
+        free_days.add(local_dt.day)
+        
+    await callback.message.edit_text("📅 Выбери день для переноса:", reply_markup=calendar_keyboard(now.year, now.month, set(), free_days, prefix="trans_cal"))
+
+@dp.callback_query(lambda c: c.data.startswith("trans_cal:init:"))
+async def cb_trans_cal_init(callback: CallbackQuery):
+    await callback.answer()
+    y, m = int(callback.data.split(":")[2]), int(callback.data.split(":")[3])
+    async with async_session() as session:
+        st = (await session.execute(select(Student).where(Student.tg_id == callback.from_user.id))).scalar_one_or_none()
+        slots = (await session.execute(select(LessonSlot).where(LessonSlot.is_booked == False))).scalars().all()
+        
+    offset = getattr(st, 'timezone_offset', 0) or 0
+    free_days = set()
+    for s in slots:
+        local_dt = s.datetime_start + timedelta(hours=offset)
+        if local_dt.month == m and local_dt.year == y:
+            free_days.add(local_dt.day)
+            
+    await callback.message.edit_text("📅 Выбери день:", reply_markup=calendar_keyboard(y, m, set(), free_days, prefix="trans_cal"))
+
+@dp.callback_query(lambda c: c.data.startswith("trans_cal:day:"))
+async def cb_trans_cal_day(callback: CallbackQuery):
+    await callback.answer()
+    y, m, d = map(int, callback.data.split(":")[2].split("-"))
+    async with async_session() as session:
+        st = (await session.execute(select(Student).where(Student.tg_id == callback.from_user.id))).scalar_one_or_none()
+        slots = (await session.execute(select(LessonSlot).where(LessonSlot.is_booked == False))).scalars().all()
+        
     offset = getattr(st, 'timezone_offset', 0) or 0
     b = []
-    for s in slots[:10]:
+    for s in slots:
         local_dt = s.datetime_start + timedelta(hours=offset)
-        b.append([InlineKeyboardButton(text=local_dt.strftime("%d.%m %H:%M"), callback_data=f"transfer:pick:{s.id}")])
+        if local_dt.year == y and local_dt.month == m and local_dt.day == d:
+            b.append([InlineKeyboardButton(text=local_dt.strftime("%H:%M"), callback_data=f"trans_cal:pick:{s.id}")])
+            
+    if not b: 
+        return await callback.message.edit_text("На этот день нет свободных слотов.", reply_markup=back_to_main())
         
-    b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:lessons")])
-    await callback.message.edit_text("Выбери свободное время:", reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
+    b.append([InlineKeyboardButton(text="Назад", callback_data="transfer:ask_slot")])
+    await callback.message.edit_text("Выбери время:", reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
 
-@dp.callback_query(lambda c: c.data.startswith("transfer:pick:"))
-async def cb_transfer_pick(callback: CallbackQuery):
+@dp.callback_query(lambda c: c.data.startswith("trans_cal:pick:"))
+async def cb_trans_cal_pick(callback: CallbackQuery):
     await callback.answer()
     slot_id = int(callback.data.split(":")[2])
     async with async_session() as session:
@@ -1204,7 +1263,6 @@ async def cb_game_answer(callback: CallbackQuery, state: FSMContext):
                 session.add(GameResult(student_id=st.id, score=score, time_taken=time_taken))
                 await session.commit()
                 
-        # ВОТ ТУТ ТВОЙ ТЕКСТ ПОХВАЛЫ (ИСПОЛЬЗУЮ ОДИНАРНЫЕ КАВЫЧКИ ДЛЯ БЕЗОПАСНОСТИ)
         if score == 10: res_text = 'Sei bravissimo!!! Sei un grande genio 😘'
         elif score >= 7: res_text = "👍 Отличный результат!"
         else: res_text = "😢 Стоит повторить слова."
