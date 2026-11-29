@@ -60,13 +60,23 @@ def calendar_keyboard(year, month, days_with_lessons, free_slots_days=None, pref
     next_m = month + 1 if month < 12 else 1
     next_y = year if month < 12 else year + 1
     kb.append([InlineKeyboardButton(text="⬅️", callback_data=f"{prefix}:init:{prev_y}:{prev_m}"), InlineKeyboardButton(text=month_name, callback_data="cal:ignore"), InlineKeyboardButton(text="➡️", callback_data=f"{prefix}:init:{next_y}:{next_m}")])
-    back_cb = "menu:slots" if prefix == "slot" else "menu:main"
+    
+    if prefix == "slot": back_cb = "menu:slots"
+    elif prefix == "stu_book": back_cb = "menu:lessons"
+    elif prefix == "trans_cal": back_cb = "menu:lessons"
+    else: back_cb = "menu:main"
+    
     kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 def time_picker_keyboard(selected_times=None):
     if selected_times is None: selected_times = set()
-    hours = ["07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00"]
+    hours = []
+    for h in range(8, 23):
+        hours.append(f"{h:02d}:00")
+        hours.append(f"{h:02d}:30")
+    hours.append("23:00")
+    
     b, row = [], []
     for h in hours:
         mark = "✅" if h in selected_times else ""
@@ -89,11 +99,10 @@ def back_to_main(cb="menu:main"): return InlineKeyboardMarkup(inline_keyboard=[[
 def pay_menu(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💳 После урока", callback_data="pay:after")], [InlineKeyboardButton(text="⏰ Абонемент", callback_data="pay:end")], [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]])
 def tariffs_keyboard(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="30м, 1р — 2000₽", callback_data="tar:30_1")], [InlineKeyboardButton(text="30м, 2р — 4000₽", callback_data="tar:30_2")], [InlineKeyboardButton(text="60м, 1р — 4000₽", callback_data="tar:60_1")], [InlineKeyboardButton(text="60м, 2р — 9000₽", callback_data="tar:60_2")]])
 
-# ВОТ ТУТ ДОБАВЛЕНА КНОПКА ИЗМЕНЕНИЯ ИМЕНИ
 def card_keyboard(sid): 
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Занятие", callback_data=f"act:add:{sid}"), InlineKeyboardButton(text="💰 Оплата", callback_data=f"act:pay:{sid}")], 
-        [InlineKeyboardButton(text="✏️ Изменить имя", callback_data=f"stdel:setname:{sid}")], # <--- ДОБАВЛЕНО
+        [InlineKeyboardButton(text="✏️ Изменить имя", callback_data=f"stdel:setname:{sid}")],
         [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"stdel:ask:{sid}")], 
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]
     ])
@@ -102,19 +111,18 @@ def set_paid_students_keyboard(students): return InlineKeyboardMarkup(inline_key
 def set_paid_amounts_keyboard(sid, current): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="4 зан.", callback_data=f"spa:{sid}:4"), InlineKeyboardButton(text="8 зан.", callback_data=f"spa:{sid}:8")], [InlineKeyboardButton(text="➖ -1", callback_data=f"spa:{sid}:{current-1}"), InlineKeyboardButton(text=f"Сейчас: {current}", callback_data="ignore"), InlineKeyboardButton(text="➕ +1", callback_data=f"spa:{sid}:{current+1}")], [InlineKeyboardButton(text="❌ Обнулить", callback_data=f"spa:{sid}:0")], [InlineKeyboardButton(text="⬅️ Назад", callback_data="sp:open")]])
 def confirm_delete_student_keyboard(sid): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🗑 Да", callback_data=f"stdel:{sid}"), InlineKeyboardButton(text="❌ Нет", callback_data="menu:main")]])
 def back_from_paid_keyboard(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Отмена", callback_data="paid:back")]])
-def transfer_keyboard(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Перенести", callback_data="transfer:click", icon_custom_emoji_id=E_RESCHED)]])
 def transfer_cancel_keyboard(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="transfer:cancel")]])
 def lessons_action_keyboard(lessons, action): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"{l.datetime_start.strftime('%d.%m %H:%M')} — {l.title}", callback_data=f"{action}:{l.id}")] for l in lessons[:15]] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]])
 def confirm_delete_keyboard(lid): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Удалить", callback_data=f"confirm_del:{lid}", icon_custom_emoji_id=E_DELETE), InlineKeyboardButton(text="❌ Отмена", callback_data="menu:main")]])
 def hours_keyboard(): return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="1 час", callback_data="h:1"), InlineKeyboardButton(text="3 часа", callback_data="h:3")], [InlineKeyboardButton(text="1 день", callback_data="h:24"), InlineKeyboardButton(text="2 дня", callback_data="h:48")], [InlineKeyboardButton(text="Неделя", callback_data="h:168")], [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]])
-def student_transfer_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Предложить время из слотов", callback_data="transfer:ask_slot")],
-        [InlineKeyboardButton(text="Написать причину", callback_data="transfer:click")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]
-    ])
+
 def lesson_time_keyboard(date_str: str):
-    hours = ["07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00"]
+    hours = []
+    for h in range(8, 23):
+        hours.append(f"{h:02d}:00")
+        hours.append(f"{h:02d}:30")
+    hours.append("23:00")
+    
     b, row = [], []
     for h in hours:
         row.append(InlineKeyboardButton(text=h, callback_data=f"actcal:time:{date_str}:{h}"))
@@ -123,6 +131,7 @@ def lesson_time_keyboard(date_str: str):
     b.append([InlineKeyboardButton(text="✍️ Ввести вручную", callback_data="actcal:manual")])
     b.append([InlineKeyboardButton(text="Назад", callback_data="menu:main", icon_custom_emoji_id=E_BACK)])
     return InlineKeyboardMarkup(inline_keyboard=b)
+
 def game_admin_menu(collections):
     b = [[InlineKeyboardButton(text=f"📚 {c.name}", callback_data=f"gcol:view_admin:{c.id}")] for c in collections]
     b.append([InlineKeyboardButton(text="➕ Создать новый блок", callback_data="gcol:create")])
@@ -151,6 +160,7 @@ def game_student_menu(collections):
 
 def game_question_kb(options):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=opt, callback_data=f"game:ans:{opt}")] for opt in options])
+    
 def select_student_kb(students, action="add"):
     b = []
     for s in students:
@@ -158,6 +168,7 @@ def select_student_kb(students, action="add"):
         b.append([InlineKeyboardButton(text=name, callback_data=f"sel_stud:{action}:{s.id}")])
     b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")])
     return InlineKeyboardMarkup(inline_keyboard=b)
+    
 def broadcast_students_kb(students, selected_ids):
     b = []
     for s in students:
