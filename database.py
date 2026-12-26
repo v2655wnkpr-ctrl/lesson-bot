@@ -14,17 +14,9 @@ def get_db_url() -> str:
         msg = "Нет DATABASE_URL"
         raise ValueError(msg)
     if url.startswith("postgres://"):
-        url = url.replace(
-            "postgres://",
-            "postgresql+asyncpg://",
-            1,
-        )
+        url = url.replace("postgres://", "postgresql+asyncpg://", 1)
     if url.startswith("postgresql://"):
-        url = url.replace(
-            "postgresql://",
-            "postgresql+asyncpg://",
-            1,
-        )
+        url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
     return url
 
 
@@ -47,8 +39,6 @@ class Base(DeclarativeBase):
 
 
 async def init_db():
-    from models import Student, Lesson
+    import models
     async with engine.begin() as conn:
-        await conn.run_sync(
-            Base.metadata.create_all
-        )
+        await conn.run_sync(Base.metadata.create_all)
