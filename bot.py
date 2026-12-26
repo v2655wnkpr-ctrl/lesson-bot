@@ -11,9 +11,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from dotenv import load_dotenv
-from sqlalchemy import select
+from sqlalchemy import select, func
 from database import init_db, async_session
-from models import Student, Lesson, LessonSlot, GameCollection, GameWord, GameResult
+from models import Student, Lesson, LessonSlot, GameCollection, GameWord, GameResult, Payment, LessonConfirmation
 from scheduler import start_scheduler, now_msk
 from texts import text_help, hours_text, text_pay_after, text_pay_end, text_payment_received, text_welcome, text_transfer_ask, text_transfer_sent, text_transfer_cancel, text_tariffs, text_pay_after_button, text_pay_end_button
 from keyboards import *
@@ -54,6 +54,30 @@ class BroadcastFlow(StatesGroup):
     choosing_students = State()
     waiting_text = State()
 
+class FinancePayment(StatesGroup):
+    waiting_amount = State()
+    waiting_lessons = State()
+
+# Дополнительные кнопки меню добавляются здесь, чтобы не менять существующие клавиатуры.
+_main_menu_student_base = main_menu_student
+_main_menu_teacher_base = main_menu_teacher
+
+def student_menu_with_subscription():
+    kb = _main_menu_student_base()
+    kb.inline_keyboard.insert(
+        -1,
+        [InlineKeyboardButton(text="🎟 Абонемент", callback_data="menu:subscription")]
+    )
+    return kb
+
+def teacher_menu_with_finance():
+    kb = _main_menu_teacher_base()
+    kb.inline_keyboard.insert(
+        5,
+        [InlineKeyboardButton(text="💰 Финансы и оплаты", callback_data="finance:menu")]
+    )
+    return kb
+
 def is_teacher(uid: int) -> bool: return uid == TEACHER_ID
 
 @dp.message(Command("start"))
@@ -73,13 +97,34 @@ async def cmd_start(message: types.Message, state: FSMContext):
                 except Exception: pass
 
     if is_teacher(uid):
-        await message.answer("👋 Привет, преподаватель!", reply_markup=main_menu_teacher())
+        await message.answer("👋 Привет, преподаватель!", reply_markup=teacher_menu_with_finance())
     elif is_new:
-        await message.answer(text_welcome(), reply_markup=main_menu_student())
+        await message.answer(text_welcome(), reply_markup=student_menu_with_subscription())
         await message.answer("Выбери свой часовой пояс:", reply_markup=timezone_offset_keyboard())
         await state.set_state(SetTimezone.choosing_tz)
     else:
-        await message.answer("Главное меню:", reply_markup=main_menu_student())
+        await message.answer("Главное меню:", reply_markup=student_menu_with_subscription())
+
+@dp.callback_query(lambda c: c.data == "menu:subscription")
+async def cb_student_subscription(callback: CallbackQuery):
+    await callback.answer()
+    if is_teacher(callback.from_user.id):
+        return
+    async with async_session() as session:
+        student = (await session.execute(
+            select(Student).where(Student.tg_id == callback.from_user.id)
+        )).scalar_one_or_none()
+        if not student:
+            return await callback.message.edit_text(
+                "Не удалось найти твой профиль.",
+                reply_markup=back_to_main()
+            )
+        remaining = student.paid_lessons or 0
+    await callback.message.edit_text(
+        f"🎟 <b>Твой абонемент</b>\n\nОстаток оплаченных занятий: <b>{remaining}</b>",
+        reply_markup=back_to_main(),
+        parse_mode="HTML"
+    )
 
 @dp.callback_query(lambda c: c.data == "menu:timezone")
 async def cb_menu_timezone(callback: CallbackQuery, state: FSMContext):
@@ -97,7 +142,7 @@ async def cb_set_tz(callback: CallbackQuery, state: FSMContext):
         if student: 
             student.timezone_offset = int(callback.data.split(":")[1])
             await session.commit()
-    kb = main_menu_teacher() if is_teacher(callback.from_user.id) else main_menu_student()
+    kb = teacher_menu_with_finance() if is_teacher(callback.from_user.id) else student_menu_with_subscription()
     await callback.message.edit_text("✅ Часовой пояс установлен!")
     if not is_teacher(callback.from_user.id): await callback.message.answer(text_welcome(), reply_markup=kb)
     await state.clear()
@@ -111,7 +156,7 @@ async def set_tz_text(message: types.Message, state: FSMContext):
         if student: 
             student.timezone_offset = offset
             await session.commit()
-    kb = main_menu_teacher() if is_teacher(message.from_user.id) else main_menu_student()
+    kb = teacher_menu_with_finance() if is_teacher(message.from_user.id) else student_menu_with_subscription()
     await message.answer("✅ Часовой пояс установлен!")
     if not is_teacher(message.from_user.id): await message.answer(text_welcome(), reply_markup=kb)
     await state.clear()
@@ -410,7 +455,7 @@ async def add_dt_manual(message: types.Message, state: FSMContext):
     data = await state.get_data()
     if not data.get("sid"):
         await state.clear()
-        return await message.answer("Ученик не выбран. /start → Добавить занятие", reply_markup=main_menu_teacher())
+        return await message.answer("Ученик не выбран. /start → Добавить занятие", reply_markup=teacher_menu_with_finance())
     async with async_session() as session:
         if (await session.execute(select(Lesson).where(Lesson.datetime_start == dt))).scalars().first():
             return await message.answer("⚠️ На это время уже есть занятие. Введи другое:")
@@ -466,7 +511,7 @@ async def add_title(message: types.Message, state: FSMContext):
     data = await state.get_data()
     if not data.get("sid") or not data.get("dt"):
         await state.clear()
-        return await message.answer("Сессия сброшена. /start", reply_markup=main_menu_teacher())
+        return await message.answer("Сессия сброшена. /start", reply_markup=teacher_menu_with_finance())
     title = message.text.strip() if message.text.strip() != "-" else "Итальянский"
     
     async with async_session() as session:
@@ -486,7 +531,7 @@ async def add_title(message: types.Message, state: FSMContext):
     except Exception: 
         pass
         
-    await message.answer(f"✅ Добавлено!\n{data['sname']}\n{data['dt'].strftime('%d.%m.%Y %H:%M')}", reply_markup=main_menu_teacher())
+    await message.answer(f"✅ Добавлено!\n{data['sname']}\n{data['dt'].strftime('%d.%m.%Y %H:%M')}", reply_markup=teacher_menu_with_finance())
     await state.clear()
 
 # ---------- СПИСКИ / СТАТИСТИКА / ПОИСК ----------
@@ -594,7 +639,7 @@ async def save_custom_name(message: types.Message, state: FSMContext):
         if student:
             student.custom_name = new_name
             await session.commit()
-    await message.answer(f"✅ Готово! Теперь ученик: <b>{new_name}</b>", reply_markup=main_menu_teacher(), parse_mode="HTML")
+    await message.answer(f"✅ Готово! Теперь ученик: <b>{new_name}</b>", reply_markup=teacher_menu_with_finance(), parse_mode="HTML")
     await state.clear()
 
 @dp.callback_query(lambda c: c.data.startswith("stdel:"))
@@ -678,7 +723,7 @@ async def resch_apply(message: types.Message, state: FSMContext):
                 try: await bot.send_message(student.tg_id, f"🔄 Занятие перенесено!\nНовое время: {new_dt.strftime('%d.%m %H:%M')}")
                 except Exception: pass
                 
-    await message.answer("✅ Перенесено!", reply_markup=main_menu_teacher())
+    await message.answer("✅ Перенесено!", reply_markup=teacher_menu_with_finance())
     await state.clear()
 
 @dp.callback_query(lambda c: c.data == "transfer:click")
@@ -800,6 +845,250 @@ async def cb_transfer_decline(callback: CallbackQuery):
     if student_tg_id:
         try: await bot.send_message(student_tg_id, "❌ Преподаватель не может согласовать это время. Скоро свяжусь с вами.")
         except Exception: pass
+
+# ---------- ПОДТВЕРЖДЕНИЕ ЗАНЯТИЯ ----------
+
+@dp.callback_query(lambda c: c.data.startswith("lesson_confirm:"))
+async def cb_lesson_confirmation(callback: CallbackQuery):
+    await callback.answer()
+    try:
+        _, answer, lesson_id_raw = callback.data.split(":")
+        lesson_id = int(lesson_id_raw)
+    except (ValueError, TypeError):
+        return
+    if answer not in ("yes", "no"):
+        return
+    async with async_session() as session:
+        student = (await session.execute(
+            select(Student).where(Student.tg_id == callback.from_user.id)
+        )).scalar_one_or_none()
+        if not student:
+            return
+        confirmation = (await session.execute(
+            select(LessonConfirmation).where(
+                LessonConfirmation.lesson_id == lesson_id,
+                LessonConfirmation.student_id == student.id
+            )
+        )).scalar_one_or_none()
+        if not confirmation:
+            return await callback.message.edit_text("Запрос подтверждения не найден или уже недоступен.")
+        if confirmation.status != "pending":
+            return await callback.message.edit_text("Ты уже ответил(а) на этот запрос.")
+        lesson = await session.get(Lesson, lesson_id)
+        if not lesson:
+            return await callback.message.edit_text("Занятие не найдено.")
+        confirmation.status = answer
+        confirmation.answered_at = now_msk()
+        student_name = student.custom_name or student.full_name
+        lesson_time = lesson.datetime_start.strftime("%d.%m.%Y %H:%M")
+        await session.commit()
+    if answer == "yes":
+        await callback.message.edit_text("✅ Спасибо! Отметил, что ты будешь на занятии.")
+        teacher_text = f"✅ Ученик подтвердил занятие\n👤 {student_name}\n📅 {lesson_time}"
+    else:
+        await callback.message.edit_text("❌ Ответ принят. Преподаватель уведомлён.")
+        teacher_text = f"❌ Ученик не сможет присутствовать\n👤 {student_name}\n📅 {lesson_time}\nЗанятие автоматически не отменяется."
+    try:
+        await bot.send_message(TEACHER_ID, teacher_text)
+    except Exception:
+        pass
+
+# ---------- ФИНАНСЫ И ОПЛАТЫ ----------
+
+def finance_menu_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ Добавить оплату", callback_data="finance:add")],
+        [InlineKeyboardButton(text="📋 История оплат", callback_data="finance:history")],
+        [InlineKeyboardButton(text="📊 Статистика доходов", callback_data="finance:stats")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")]
+    ])
+
+def finance_students_keyboard(students):
+    rows = [
+        [InlineKeyboardButton(
+            text=(st.custom_name or st.full_name)[:32],
+            callback_data=f"finance:student:{st.id}"
+        )]
+        for st in students
+    ]
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="finance:menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def finance_stats_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Сегодня", callback_data="finance:stats:day"),
+         InlineKeyboardButton(text="Неделя", callback_data="finance:stats:week")],
+        [InlineKeyboardButton(text="Месяц", callback_data="finance:stats:month"),
+         InlineKeyboardButton(text="Всё время", callback_data="finance:stats:all")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="finance:menu")]
+    ])
+
+@dp.callback_query(lambda c: c.data == "finance:menu")
+async def cb_finance_menu(callback: CallbackQuery):
+    await callback.answer()
+    if not is_teacher(callback.from_user.id):
+        return
+    await callback.message.edit_text("💰 <b>Финансы и оплаты</b>", reply_markup=finance_menu_keyboard(), parse_mode="HTML")
+
+@dp.callback_query(lambda c: c.data == "finance:add")
+async def cb_finance_add(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if not is_teacher(callback.from_user.id):
+        return
+    async with async_session() as session:
+        students = (await session.execute(
+            select(Student).where(Student.tg_id != TEACHER_ID).order_by(Student.full_name)
+        )).scalars().all()
+    if not students:
+        return await callback.message.edit_text("Пока нет учеников.", reply_markup=back_to_main("finance:menu"))
+    await callback.message.edit_text("👤 Выбери ученика:", reply_markup=finance_students_keyboard(students))
+
+@dp.callback_query(lambda c: c.data.startswith("finance:student:"))
+async def cb_finance_student(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    if not is_teacher(callback.from_user.id):
+        return
+    sid = int(callback.data.rsplit(":", 1)[1])
+    async with async_session() as session:
+        student = await session.get(Student, sid)
+        if not student or student.tg_id == TEACHER_ID:
+            return await callback.message.edit_text("Ученик не найден.", reply_markup=back_to_main("finance:add"))
+        student_name = student.custom_name or student.full_name
+    await state.update_data(finance_student_id=sid)
+    await state.set_state(FinancePayment.waiting_amount)
+    await callback.message.edit_text(
+        f"Ученик: <b>{student_name}</b>\nВведи сумму оплаты в рублях, только число:",
+        parse_mode="HTML",
+        reply_markup=back_from_paid_keyboard()
+    )
+
+@dp.message(FinancePayment.waiting_amount)
+async def cb_finance_amount(message: types.Message, state: FSMContext):
+    if not is_teacher(message.from_user.id):
+        return
+    raw = (message.text or "").replace(" ", "").replace(",", ".")
+    try:
+        amount_float = float(raw)
+        amount = int(amount_float)
+        if amount <= 0 or amount_float != amount:
+            raise ValueError
+    except ValueError:
+        return await message.answer("Введи положительную сумму целым числом, например 4000.")
+    await state.update_data(finance_amount=amount)
+    await state.set_state(FinancePayment.waiting_lessons)
+    await message.answer("Сколько занятий оплачено? Введи количество целым числом:")
+
+@dp.message(FinancePayment.waiting_lessons)
+async def cb_finance_lessons(message: types.Message, state: FSMContext):
+    if not is_teacher(message.from_user.id):
+        return
+    try:
+        lessons_count = int((message.text or "").strip())
+        if lessons_count <= 0:
+            raise ValueError
+    except ValueError:
+        return await message.answer("Введи количество занятий — положительное целое число.")
+    data = await state.get_data()
+    sid = data.get("finance_student_id")
+    amount = data.get("finance_amount")
+    async with async_session() as session:
+        student = await session.get(Student, sid) if sid else None
+        if not student:
+            await state.clear()
+            return await message.answer("Ученик не найден. Начни добавление оплаты заново.")
+        student.paid_lessons = (student.paid_lessons or 0) + lessons_count
+        student.last_payment_reminder = None
+        session.add(Payment(
+            student_id=student.id,
+            amount=amount,
+            lessons_count=lessons_count,
+            created_at=now_msk()
+        ))
+        student_name = student.custom_name or student.full_name
+        new_balance = student.paid_lessons
+        await session.commit()
+    await state.clear()
+    await message.answer(
+        f"✅ <b>Оплата добавлена</b>\n\n"
+        f"Ученик: {student_name}\n"
+        f"Сумма: {amount:,} ₽\n".replace(",", " ") +
+        f"Занятий оплачено: {lessons_count}\n"
+        f"Остаток на балансе: {new_balance}",
+        reply_markup=finance_menu_keyboard(),
+        parse_mode="HTML"
+    )
+
+@dp.callback_query(lambda c: c.data == "finance:history")
+async def cb_finance_history(callback: CallbackQuery):
+    await callback.answer()
+    if not is_teacher(callback.from_user.id):
+        return
+    async with async_session() as session:
+        rows = (await session.execute(
+            select(Payment, Student)
+            .join(Student, Payment.student_id == Student.id)
+            .order_by(Payment.created_at.desc())
+            .limit(25)
+        )).all()
+    if not rows:
+        return await callback.message.edit_text(
+            "История оплат пока пуста. Старые оплаты автоматически не добавляются.",
+            reply_markup=back_to_main("finance:menu")
+        )
+    text = "📋 <b>Последние оплаты</b>\n\n"
+    for payment, student in rows:
+        name = student.custom_name or student.full_name
+        text += (
+            f"👤 {name}\n"
+            f"💰 {payment.amount:,} ₽".replace(",", " ") +
+            f" · {payment.lessons_count} зан.\n"
+            f"📅 {payment.created_at.strftime('%d.%m.%Y %H:%M')}\n\n"
+        )
+    await callback.message.edit_text(text, reply_markup=back_to_main("finance:menu"), parse_mode="HTML")
+
+@dp.callback_query(lambda c: c.data == "finance:stats")
+async def cb_finance_stats(callback: CallbackQuery):
+    await callback.answer()
+    if not is_teacher(callback.from_user.id):
+        return
+    await callback.message.edit_text("📊 За какой период показать статистику?", reply_markup=finance_stats_keyboard())
+
+@dp.callback_query(lambda c: c.data.startswith("finance:stats:"))
+async def cb_finance_stats_period(callback: CallbackQuery):
+    await callback.answer()
+    if not is_teacher(callback.from_user.id):
+        return
+    period = callback.data.rsplit(":", 1)[1]
+    now = now_msk()
+    if period == "day":
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        label = "сегодня"
+    elif period == "week":
+        start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+        label = "с начала недели"
+    elif period == "month":
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        label = "с начала месяца"
+    else:
+        start = None
+        label = "за всё время"
+    async with async_session() as session:
+        query = select(
+            func.coalesce(func.sum(Payment.amount), 0),
+            func.count(Payment.id),
+            func.coalesce(func.sum(Payment.lessons_count), 0)
+        )
+        if start is not None:
+            query = query.where(Payment.created_at >= start)
+        total, payments_count, lessons_count = (await session.execute(query)).one()
+    await callback.message.edit_text(
+        f"📊 <b>Доходы {label}</b>\n\n"
+        f"💰 Получено: <b>{int(total):,} ₽</b>\n".replace(",", " ") +
+        f"🧾 Количество оплат: <b>{payments_count}</b>\n"
+        f"🎟 Продано занятий: <b>{int(lessons_count)}</b>",
+        reply_markup=finance_stats_keyboard(),
+        parse_mode="HTML"
+    )
 
 # ---------- ОПЛАТА ----------
 
@@ -1010,7 +1299,7 @@ async def send_broadcast(message: types.Message, state: FSMContext):
     
     if not selected_ids:
         await state.clear()
-        return await message.answer("Ошибка: список выбранных пуст.", reply_markup=main_menu_teacher())
+        return await message.answer("Ошибка: список выбранных пуст.", reply_markup=teacher_menu_with_finance())
         
     async with async_session() as session:
         students = (await session.execute(select(Student).where(Student.id.in_(selected_ids)))).scalars().all()
@@ -1034,7 +1323,7 @@ async def send_broadcast(message: types.Message, state: FSMContext):
         f"✅ <b>Рассылка завершена!</b>\n\n"
         f"Доставлено: {success}\n"
         f"Заблокировали бота: {fail}",
-        reply_markup=main_menu_teacher(),
+        reply_markup=teacher_menu_with_finance(),
         parse_mode="HTML"
     )
 
@@ -1312,23 +1601,18 @@ async def cb_game_leaderboard(callback: CallbackQuery):
 @dp.callback_query(lambda c: c.data == "menu:main")
 async def cb_main(callback: CallbackQuery, state: FSMContext):
     await state.clear(); await callback.answer()
-    await callback.message.edit_text("Меню:", reply_markup=main_menu_teacher() if is_teacher(callback.from_user.id) else main_menu_student())
+    await callback.message.edit_text("Меню:", reply_markup=teacher_menu_with_finance() if is_teacher(callback.from_user.id) else student_menu_with_subscription())
 
 @dp.callback_query(lambda c: c.data == "menu:help")
 async def cb_help(callback: CallbackQuery):
     await callback.answer(); await callback.message.edit_text(text_help(), reply_markup=back_to_main())
 
-async def health(request): return web.Response(text="OK")
 async def on_startup(bot: Bot) -> None:
+    await bot.delete_webhook(drop_pending_updates=True)
     await init_db()
-    await bot.set_webhook(f"{URL}{PATH}", secret_token=SECRET, drop_pending_updates=True, allowed_updates=["message", "callback_query"])
     start_scheduler(bot)
 
-app = web.Application()
-SimpleRequestHandler(dispatcher=dp, bot=bot, secret_token=SECRET).register(app, path=PATH)
-app.router.add_get("/health", health)
-setup_application(app, dp, bot=bot)
 dp.startup.register(on_startup)
 
 if __name__ == "__main__":
-    web.run_app(app, host=HOST, port=PORT)
+    dp.run_polling(bot, allowed_updates=["message", "callback_query"])
